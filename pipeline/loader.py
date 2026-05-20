@@ -1,9 +1,9 @@
 """Folder loader.
 
-Discovers TIFF files in a user-supplied folder, assigns each to a train/test
-split using a deterministic shuffle, and persists rows to the ``images``
-table. Subsequent calls on the same folder skip duplicates because
-``insert_image`` is idempotent on filepath.
+Discovers image files (TIFF, PNG, JPG, etc.) in a user-supplied folder,
+assigns each to a train/test split using a deterministic shuffle, and persists
+rows to the ``images`` table. Subsequent calls on the same folder skip
+duplicates because ``insert_image`` is idempotent on filepath.
 
 Section 16 rule #1 (image-level split) is established here: every patch later
 extracted from a given image inherits that image's split via the SQL join in
@@ -27,16 +27,17 @@ from utils import db
 
 log = logging.getLogger("app")
 
-# Recognized TIFF extensions, compared case-insensitively.
-_TIFF_EXTS = {".tif", ".tiff"}
+# Recognized image extensions, compared case-insensitively.
+_IMAGE_EXTS = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp", ".gif"}
 
 
-def _list_tiffs(folder: Path) -> list[Path]:
-    """Recursively collect TIFF files under ``folder``, sorted for stability.
+def _list_images(folder: Path) -> list[Path]:
+    """Recursively collect image files under ``folder``, sorted for stability.
 
-    Sorting matters because we shuffle with a fixed seed afterwards: the
-    same folder contents must produce the same train/test assignment on
-    every call regardless of filesystem iteration order.
+    Supports TIFF, PNG, JPG, BMP, and GIF formats. Sorting matters because we
+    shuffle with a fixed seed afterwards: the same folder contents must
+    produce the same train/test assignment on every call regardless of
+    filesystem iteration order.
     """
     if not folder.exists():
         raise FileNotFoundError(f"Folder does not exist: {folder}")
@@ -45,7 +46,7 @@ def _list_tiffs(folder: Path) -> list[Path]:
 
     found = [
         p for p in folder.rglob("*")
-        if p.is_file() and p.suffix.lower() in _TIFF_EXTS
+        if p.is_file() and p.suffix.lower() in _IMAGE_EXTS
     ]
     found.sort()
     return found
@@ -68,11 +69,12 @@ def _to_storable_path(path: Path) -> str:
 
 
 def load_folder(folder_path: str, split_ratio: float = 0.8) -> dict:
-    """Discover TIFFs, assign splits, persist to the images table.
+    """Discover images, assign splits, persist to the images table.
 
     Behavior, verbatim from Section 6:
 
-    * Recursively find all .tif/.tiff files under ``folder_path``.
+    * Recursively find all image files (.tif, .tiff, .png, .jpg, .jpeg, .bmp, .gif)
+      under ``folder_path``.
     * Shuffle with seed=42 for reproducibility.
     * Assign first ``split_ratio * N`` to 'train', rest to 'test'.
     * Insert each into the images table; duplicates by filepath are skipped
@@ -85,16 +87,13 @@ def load_folder(folder_path: str, split_ratio: float = 0.8) -> dict:
         )
 
     folder = Path(folder_path)
-    tiffs = _list_tiffs(folder)
-    if not tiffs:
-        log.warning("load_folder: no TIFF files found under %s", folder)
+    images = _list_images(folder)
+    if not images:
+        log.warning("load_folder: no image files found under %s", folder)
         return {"train": [], "test": []}
 
-    # Local Random instance with the fixed seed. We don't reseed the global
-    # because main.py already seeded it once at startup and reseeding mid-
-    # session would invalidate every other RNG-using component.
     rng = random.Random(42)
-    shuffled = list(tiffs)
+    shuffled = list(images)
     rng.shuffle(shuffled)
 
     n_train = int(len(shuffled) * split_ratio)
@@ -105,8 +104,6 @@ def load_folder(folder_path: str, split_ratio: float = 0.8) -> dict:
     test_stored: list[str] = []
     new_count = 0
 
-    # Track existing image filepaths once up front so we can count truly new
-    # insertions without an extra COUNT query inside the loop.
     existing_paths = {row["filepath"] for row in db.get_images()}
 
     for p in train_paths:
@@ -127,7 +124,7 @@ def load_folder(folder_path: str, split_ratio: float = 0.8) -> dict:
 
     log.info(
         "load_folder: %s -> %d files (%d train, %d test); %d newly inserted",
-        folder, len(tiffs), len(train_stored), len(test_stored), new_count,
+        folder, len(images), len(train_stored), len(test_stored), new_count,
     )
     return {"train": train_stored, "test": test_stored}
 
